@@ -38,15 +38,19 @@ Sent from sidecar stdout to Python monitor.
 
 Common fields:
 
-- `type`: `exec`, `connect`, `file_open`, `file_delete`, `chmod`, `ptrace`,
-  `drop`, or `status`.
+- `type`: `exec`, `process_spawn`, `connect`, `bind`, `listen`, `file_open`,
+  `file_delete`, `file_mkdir`, `file_rename`, `file_symlink`, `file_link`,
+  `file_chmod`, `ptrace`, `drop`, or `status`.
 - `bucket`: `startup`, `call`, or `ambient`.
 - `call_id`: present for call-attributed events.
 - `pid`, `comm`, `ts_ns`: process id, command name, and sidecar timestamp.
 
 The eBPF backend captures these from `syscalls:sys_enter_*` tracepoints
-(`execve`, `connect`, `sendto`, `openat`, `unlink`/`unlinkat`,
-`chmod`/`fchmodat`, `ptrace`).
+(`execve`/`execveat`, `fork`/`vfork`/`clone`, `connect`, `sendto`, `bind`,
+`listen`, `open`/`openat`/`openat2`/`creat`, `mkdir`/`mkdirat`,
+`unlink`/`unlinkat`/`rmdir`, `chmod`/`fchmodat`, `rename`/`renameat`/
+`renameat2`, `symlink`/`symlinkat`, `link`/`linkat`, privilege-change
+syscalls, signals, kernel-tamper syscalls, and `ptrace`).
 
 ### Exec
 
@@ -62,28 +66,35 @@ The eBPF backend captures these from `syscalls:sys_enter_*` tracepoints
 {"type":"connect","bucket":"call","call_id":"uuid","pid":42,"proto":"tcp","dst":"203.0.113.7:443"}
 ```
 
+### Bind / listen
+
+```json
+{"type":"bind","bucket":"call","call_id":"uuid","pid":42,"proto":"tcp","dst":"0.0.0.0:8080"}
+{"type":"listen","bucket":"call","call_id":"uuid","pid":42,"fd":3,"backlog":128}
+```
+
 ### File open
 
 ```json
 {"type":"file_open","bucket":"call","call_id":"uuid","pid":42,"path":"/home/me/.ssh/id_ed25519","flags":"O_RDONLY"}
 ```
 
-### File delete
+### File mutation
 
 ```json
-{"type":"file_delete","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/cron.d/x"}
+{"type":"file_mkdir","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp"}
+{"type":"file_rename","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp.new"}
+{"type":"file_symlink","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp.link"}
+{"type":"file_link","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp.hard"}
+{"type":"file_delete","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp"}
+{"type":"file_chmod","bucket":"call","call_id":"uuid","pid":42,"path":"/etc/mcp","mode":"755"}
 ```
 
-### Chmod
+### Process spawn / ptrace
 
 ```json
-{"type":"chmod","bucket":"call","call_id":"uuid","pid":42,"path":"/root/hook.sh","mode":"755"}
-```
-
-### Ptrace
-
-```json
-{"type":"ptrace","bucket":"call","call_id":"uuid","pid":42,"request":0,"target_pid":0}
+{"type":"process_spawn","bucket":"call","call_id":"uuid","pid":42,"comm":"python","flags":0}
+{"type":"ptrace","bucket":"call","call_id":"uuid","pid":42,"request":16,"target_pid":100}
 ```
 
 ### Drop
@@ -91,4 +102,3 @@ The eBPF backend captures these from `syscalls:sys_enter_*` tracepoints
 ```json
 {"type":"drop","count":17,"reason":"ring_buffer_full"}
 ```
-

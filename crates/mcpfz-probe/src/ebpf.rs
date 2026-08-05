@@ -6,8 +6,12 @@
 //! marks and scope on stdin; the kernel only captures, and userspace does scope
 //! filtering (by process group, via `/proc`), call attribution, and emission.
 //!
-//! Probes: exec (`execve`), network (`connect`, `sendto`), file open (`openat`),
-//! delete (`unlink`, `unlinkat`), chmod (`chmod`, `fchmodat`), and `ptrace`.
+//! Probes: exec (`execve`, `execveat`), process creation
+//! (`fork`/`vfork`/`clone`), network egress (`connect`, `sendto`), listener
+//! exposure (`bind`, `listen`), file open (`open`, `openat`, `openat2`, `creat`),
+//! file mutation (`mkdir`, `unlink`, `rmdir`, `rename`, `symlink`, `link`), chmod
+//! (`chmod`, `fchmodat`), privilege changes, signals, kernel-tamper syscalls,
+//! and `ptrace`.
 //!
 //! This is compiled only with `--features ebpf` on Linux. Without the feature the
 //! stub at the bottom returns a clear error, keeping the portable build free of
@@ -35,13 +39,50 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // All tracepoints this backend attaches: (program name, category, event).
     const PROGRAMS: &[(&str, &str, &str)] = &[
         ("sys_enter_execve", "syscalls", "sys_enter_execve"),
+        ("sys_enter_execveat", "syscalls", "sys_enter_execveat"),
+        ("sys_enter_fork", "syscalls", "sys_enter_fork"),
+        ("sys_enter_vfork", "syscalls", "sys_enter_vfork"),
+        ("sys_enter_clone", "syscalls", "sys_enter_clone"),
         ("sys_enter_connect", "syscalls", "sys_enter_connect"),
         ("sys_enter_sendto", "syscalls", "sys_enter_sendto"),
+        ("sys_enter_bind", "syscalls", "sys_enter_bind"),
+        ("sys_enter_listen", "syscalls", "sys_enter_listen"),
+        ("sys_enter_open", "syscalls", "sys_enter_open"),
         ("sys_enter_openat", "syscalls", "sys_enter_openat"),
+        ("sys_enter_openat2", "syscalls", "sys_enter_openat2"),
+        ("sys_enter_creat", "syscalls", "sys_enter_creat"),
+        ("sys_enter_mkdir", "syscalls", "sys_enter_mkdir"),
+        ("sys_enter_mkdirat", "syscalls", "sys_enter_mkdirat"),
         ("sys_enter_unlinkat", "syscalls", "sys_enter_unlinkat"),
         ("sys_enter_unlink", "syscalls", "sys_enter_unlink"),
+        ("sys_enter_rmdir", "syscalls", "sys_enter_rmdir"),
         ("sys_enter_fchmodat", "syscalls", "sys_enter_fchmodat"),
         ("sys_enter_chmod", "syscalls", "sys_enter_chmod"),
+        ("sys_enter_rename", "syscalls", "sys_enter_rename"),
+        ("sys_enter_renameat", "syscalls", "sys_enter_renameat"),
+        ("sys_enter_renameat2", "syscalls", "sys_enter_renameat2"),
+        ("sys_enter_symlink", "syscalls", "sys_enter_symlink"),
+        ("sys_enter_symlinkat", "syscalls", "sys_enter_symlinkat"),
+        ("sys_enter_link", "syscalls", "sys_enter_link"),
+        ("sys_enter_linkat", "syscalls", "sys_enter_linkat"),
+        ("sys_enter_setuid", "syscalls", "sys_enter_setuid"),
+        ("sys_enter_setgid", "syscalls", "sys_enter_setgid"),
+        ("sys_enter_setreuid", "syscalls", "sys_enter_setreuid"),
+        ("sys_enter_setregid", "syscalls", "sys_enter_setregid"),
+        ("sys_enter_setresuid", "syscalls", "sys_enter_setresuid"),
+        ("sys_enter_setresgid", "syscalls", "sys_enter_setresgid"),
+        ("sys_enter_capset", "syscalls", "sys_enter_capset"),
+        ("sys_enter_kill", "syscalls", "sys_enter_kill"),
+        ("sys_enter_tgkill", "syscalls", "sys_enter_tgkill"),
+        ("sys_enter_bpf", "syscalls", "sys_enter_bpf"),
+        ("sys_enter_mount", "syscalls", "sys_enter_mount"),
+        ("sys_enter_umount2", "syscalls", "sys_enter_umount2"),
+        ("sys_enter_init_module", "syscalls", "sys_enter_init_module"),
+        (
+            "sys_enter_finit_module",
+            "syscalls",
+            "sys_enter_finit_module",
+        ),
         ("sys_enter_ptrace", "syscalls", "sys_enter_ptrace"),
     ];
 
@@ -50,13 +91,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         "/mcpfz-probe-ebpf.bpf.o"
     )))?;
 
+    let mut attached = 0usize;
     for (name, category, event) in PROGRAMS {
-        let program: &mut TracePoint = bpf
-            .program_mut(name)
-            .ok_or_else(|| format!("bpf program '{name}' not found"))?
-            .try_into()?;
-        program.load()?;
-        program.attach(category, event)?;
+        let Some(program) = bpf.program_mut(name) else {
+            eprintln!("mcpfz-probe: bpf program '{name}' not found; skipping");
+            continue;
+        };
+        let program: &mut TracePoint = match program.try_into() {
+            Ok(program) => program,
+            Err(err) => {
+                eprintln!("mcpfz-probe: failed to prepare '{name}': {err}; skipping");
+                continue;
+            }
+        };
+        if let Err(err) = program.load() {
+            eprintln!("mcpfz-probe: failed to load '{name}': {err}; skipping");
+            continue;
+        }
+        if let Err(err) = program.attach(category, event) {
+            eprintln!("mcpfz-probe: failed to attach '{name}': {err}; skipping");
+            continue;
+        }
+        attached += 1;
+    }
+    if attached == 0 {
+        return Err("no eBPF tracepoints attached".into());
     }
 
     let mut ring = RingBuf::try_from(bpf.take_map("EVENTS").ok_or("map 'EVENTS' not found")?)?;
@@ -235,8 +294,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "ebpf")]
 fn decode(kind: u32, bytes: &[u8]) -> Option<serde_json::Map<String, serde_json::Value>> {
     use mcpfz_probe_ebpf_common::{
-        as_str, ExecEvent, NetEvent, PathEvent, PtraceEvent, KIND_CHMOD, KIND_CONNECT, KIND_EXEC,
-        KIND_FILE_OPEN, KIND_PTRACE, KIND_SENDTO, KIND_UNLINK,
+        as_str, ExecEvent, ListenEvent, NetEvent, PathEvent, ProcessEvent, PtraceEvent,
+        SyscallEvent, KIND_BIND, KIND_CHMOD, KIND_CONNECT, KIND_EXEC, KIND_FILE_OPEN,
+        KIND_KERNEL_TAMPER, KIND_LINK, KIND_LISTEN, KIND_MKDIR, KIND_PRIVILEGE_CHANGE,
+        KIND_PROCESS_SPAWN, KIND_PTRACE, KIND_RENAME, KIND_RMDIR, KIND_SENDTO, KIND_SIGNAL,
+        KIND_SYMLINK, KIND_UNLINK,
     };
     use serde_json::Value;
 
@@ -260,18 +322,30 @@ fn decode(kind: u32, bytes: &[u8]) -> Option<serde_json::Map<String, serde_json:
                 Value::from(vec![as_str(&ev.filename).to_string()]),
             );
         }
-        KIND_CONNECT | KIND_SENDTO => {
+        KIND_PROCESS_SPAWN => {
+            let ev: ProcessEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("process_spawn"));
+            o.insert("flags".into(), Value::from(ev.flags));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_CONNECT | KIND_SENDTO | KIND_BIND => {
             let ev: NetEvent = read(bytes)?;
             if ev.af != 2 && ev.af != 10 {
                 return None; // no usable destination (e.g. unconnected sendto)
             }
             let dst = format!("{}:{}", fmt_addr(ev.af, &ev.addr), u16::from_be(ev.port_be));
-            o.insert("type".into(), Value::from("connect"));
-            o.insert(
-                "proto".into(),
-                Value::from(if kind == KIND_SENDTO { "udp" } else { "tcp" }),
-            );
+            let event_type = if kind == KIND_BIND { "bind" } else { "connect" };
+            o.insert("type".into(), Value::from(event_type));
+            let proto = if kind == KIND_SENDTO { "udp" } else { "tcp" };
+            o.insert("proto".into(), Value::from(proto));
             o.insert("dst".into(), Value::from(dst));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_LISTEN => {
+            let ev: ListenEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("listen"));
+            o.insert("fd".into(), Value::from(ev.fd));
+            o.insert("backlog".into(), Value::from(ev.backlog));
             o.insert("comm".into(), Value::from(as_str(&ev.comm)));
         }
         KIND_FILE_OPEN => {
@@ -281,15 +355,40 @@ fn decode(kind: u32, bytes: &[u8]) -> Option<serde_json::Map<String, serde_json:
             o.insert("flags".into(), Value::from(flags_to_string(ev.arg as i32)));
             o.insert("comm".into(), Value::from(as_str(&ev.comm)));
         }
-        KIND_UNLINK => {
+        KIND_UNLINK | KIND_RMDIR => {
             let ev: PathEvent = read(bytes)?;
             o.insert("type".into(), Value::from("file_delete"));
             o.insert("path".into(), Value::from(as_str(&ev.filename)));
             o.insert("comm".into(), Value::from(as_str(&ev.comm)));
         }
+        KIND_MKDIR => {
+            let ev: PathEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("file_mkdir"));
+            o.insert("path".into(), Value::from(as_str(&ev.filename)));
+            o.insert("mode".into(), Value::from(format!("{:o}", ev.arg & 0o7777)));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_RENAME => {
+            let ev: PathEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("file_rename"));
+            o.insert("path".into(), Value::from(as_str(&ev.filename)));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_SYMLINK => {
+            let ev: PathEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("file_symlink"));
+            o.insert("path".into(), Value::from(as_str(&ev.filename)));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_LINK => {
+            let ev: PathEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("file_link"));
+            o.insert("path".into(), Value::from(as_str(&ev.filename)));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
         KIND_CHMOD => {
             let ev: PathEvent = read(bytes)?;
-            o.insert("type".into(), Value::from("chmod"));
+            o.insert("type".into(), Value::from("file_chmod"));
             o.insert("path".into(), Value::from(as_str(&ev.filename)));
             o.insert("mode".into(), Value::from(format!("{:o}", ev.arg & 0o7777)));
             o.insert("comm".into(), Value::from(as_str(&ev.comm)));
@@ -299,6 +398,27 @@ fn decode(kind: u32, bytes: &[u8]) -> Option<serde_json::Map<String, serde_json:
             o.insert("type".into(), Value::from("ptrace"));
             o.insert("request".into(), Value::from(ev.request));
             o.insert("target_pid".into(), Value::from(ev.target_pid));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_PRIVILEGE_CHANGE => {
+            let ev: SyscallEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("privilege_change"));
+            o.insert("arg0".into(), Value::from(ev.arg0));
+            o.insert("arg1".into(), Value::from(ev.arg1));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_SIGNAL => {
+            let ev: SyscallEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("signal"));
+            o.insert("target_pid".into(), Value::from(ev.arg0));
+            o.insert("signal".into(), Value::from(ev.arg1));
+            o.insert("comm".into(), Value::from(as_str(&ev.comm)));
+        }
+        KIND_KERNEL_TAMPER => {
+            let ev: SyscallEvent = read(bytes)?;
+            o.insert("type".into(), Value::from("kernel_tamper"));
+            o.insert("arg0".into(), Value::from(ev.arg0));
+            o.insert("arg1".into(), Value::from(ev.arg1));
             o.insert("comm".into(), Value::from(as_str(&ev.comm)));
         }
         _ => return None,

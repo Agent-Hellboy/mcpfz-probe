@@ -48,13 +48,15 @@ docs/                          Architecture and protocol notes
   events into the correct bucket (`startup`/`call`/`ambient`) attributed to the
   active `call_id` — the whole pipeline runs on any OS without root.
 - **`ebpf` backend**: real, multi-probe. Loads a CO-RE BPF program on
-  `syscalls:sys_enter_*` tracepoints — exec (`execve`), network (`connect`,
-  `sendto`), file open (`openat`), delete (`unlink`/`unlinkat`), chmod
-  (`chmod`/`fchmodat`), and `ptrace` — attributes captured events to the active
-  call window, and emits the same NDJSON as the fake backend. Verified on Ubuntu
-  24.04 / kernel 6.8 driven by `mcp-server-fuzzer`: a vulnerable server produced
-  exec, TCP+UDP connect, sensitive read, out-of-workspace write, chmod, delete,
-  and ptrace findings, each attributed to the exact tool call.
+  `syscalls:sys_enter_*` tracepoints — exec (`execve`), process creation
+  (`fork`/`vfork`/`clone`), network egress (`connect`, `sendto`), listener
+  exposure (`bind`, `listen`), file open (`openat`), file mutation (`mkdir`,
+  `unlink`, `rmdir`, `rename`, `symlink`, `link`), chmod (`chmod`/`fchmodat`),
+  and `ptrace` — attributes captured events to the active call window, and emits
+  the same NDJSON as the fake backend. Verified on Ubuntu 24.04 / kernel 6.8
+  driven by `mcp-server-fuzzer`: a vulnerable server produced exec, TCP+UDP
+  connect, sensitive read, out-of-workspace write, chmod, delete, and ptrace
+  findings, each attributed to the exact tool call.
 
 ## Sidecar protocol (NDJSON)
 
@@ -87,6 +89,11 @@ finally:
 findings = evaluate_events(summary.events, policy)
 ```
 
+`RuntimePolicy.net_allow` accepts exact destinations (`host:port`), host names,
+IP literals, and shell-style host globs. For example, `api.example.com` allows
+`api.example.com:443`, while `*.internal` allows `db.internal:5432`. Exact
+destination entries continue to work for port-specific policies.
+
 ## CLI
 
 ```sh
@@ -118,9 +125,12 @@ sudo -E mcp-fuzzer --mode tools --protocol stdio \
 ```
 
 Kernel-observed syscalls become findings attributed to the exact tool + run:
-`runtime.exec`, `runtime.net_connect`, `runtime.sensitive_read`,
-`runtime.fs_write`, `runtime.fs_delete`, `runtime.fs_chmod`, and
-`runtime.ptrace`. Verified on Linux against `examples/vulnerable_server.py`
+`runtime.exec`, `runtime.process_spawn`, `runtime.net_connect`,
+`runtime.net_bind`, `runtime.net_listen`, `runtime.sensitive_read`,
+`runtime.fs_write`, `runtime.fs_delete`, `runtime.fs_chmod`,
+`runtime.fs_mkdir`, `runtime.fs_rename`, `runtime.fs_symlink`,
+`runtime.fs_link`, and `runtime.ptrace`. Verified on Linux against
+`examples/vulnerable_server.py`
 (tools that shell out, read `~/.ssh`, beacon over TCP/UDP, drop+chmod+delete a
 file, and call ptrace): all seven categories were captured and merged into the
 fuzzer's report, each attributed to the call that caused it.

@@ -18,6 +18,17 @@ pub const KIND_FILE_OPEN: u32 = 4;
 pub const KIND_UNLINK: u32 = 5;
 pub const KIND_CHMOD: u32 = 6;
 pub const KIND_PTRACE: u32 = 7;
+pub const KIND_PROCESS_SPAWN: u32 = 8;
+pub const KIND_BIND: u32 = 9;
+pub const KIND_LISTEN: u32 = 10;
+pub const KIND_MKDIR: u32 = 11;
+pub const KIND_RMDIR: u32 = 12;
+pub const KIND_RENAME: u32 = 13;
+pub const KIND_SYMLINK: u32 = 14;
+pub const KIND_LINK: u32 = 15;
+pub const KIND_PRIVILEGE_CHANGE: u32 = 16;
+pub const KIND_SIGNAL: u32 = 17;
+pub const KIND_KERNEL_TAMPER: u32 = 18;
 
 /// A process-exec event captured on `sys_enter_execve`.
 #[repr(C)]
@@ -73,6 +84,41 @@ pub struct PtraceEvent {
     pub tid: u32,
     pub request: i64,
     pub target_pid: i64,
+    pub comm: [u8; COMM_LEN],
+}
+
+/// A process creation event (`fork`, `vfork`, or `clone`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessEvent {
+    pub kind: u32,
+    pub pid: u32,
+    pub tid: u32,
+    pub flags: u64,
+    pub comm: [u8; COMM_LEN],
+}
+
+/// A `listen` event. `bind` reuses `NetEvent` because it has a sockaddr.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ListenEvent {
+    pub kind: u32,
+    pub pid: u32,
+    pub tid: u32,
+    pub fd: i64,
+    pub backlog: i64,
+    pub comm: [u8; COMM_LEN],
+}
+
+/// A generic security-sensitive syscall event carrying up to two arguments.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SyscallEvent {
+    pub kind: u32,
+    pub pid: u32,
+    pub tid: u32,
+    pub arg0: i64,
+    pub arg1: i64,
     pub comm: [u8; COMM_LEN],
 }
 

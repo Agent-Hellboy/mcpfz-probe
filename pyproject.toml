@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcpfz-probe"
-version = "0.1.2"
+version = "0.1.3"
 description = "Runtime sidecar protocol and Python monitor for MCP server fuzzing"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,4 +17,3 @@ Repository = "https://github.com/Agent-Hellboy/mcpfz-probe"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
