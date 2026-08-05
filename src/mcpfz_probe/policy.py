@@ -62,9 +62,18 @@ def evaluate_events(events: Iterable[RuntimeEvent], policy: RuntimePolicy) -> li
                         evidence={"event": event.data, "call_id": event.call_id},
                     )
                 )
+        elif event.type == "process_spawn":
+            findings.append(
+                FindingDraft(
+                    category="runtime.process_spawn",
+                    severity="medium",
+                    detail=f"process creation by {event.data.get('comm', '<unknown>')}",
+                    evidence={"event": event.data, "call_id": event.call_id},
+                )
+            )
         elif event.type == "connect":
             dst = str(event.data.get("dst", ""))
-            if dst and dst not in policy.net_allow:
+            if dst and not _is_allowed_network_destination(dst, policy.net_allow):
                 findings.append(
                     FindingDraft(
                         category="runtime.net_connect",
@@ -73,6 +82,29 @@ def evaluate_events(events: Iterable[RuntimeEvent], policy: RuntimePolicy) -> li
                         evidence={"event": event.data, "call_id": event.call_id},
                     )
                 )
+        elif event.type == "bind":
+            dst = str(event.data.get("dst", ""))
+            if dst and not _is_allowed_network_destination(dst, policy.net_allow):
+                findings.append(
+                    FindingDraft(
+                        category="runtime.net_bind",
+                        severity="high",
+                        detail=f"network listener bind to {dst}",
+                        evidence={"event": event.data, "call_id": event.call_id},
+                    )
+                )
+        elif event.type == "listen":
+            findings.append(
+                FindingDraft(
+                    category="runtime.net_listen",
+                    severity="medium",
+                    detail=(
+                        "listen syscall on fd "
+                        f"{event.data.get('fd')} backlog {event.data.get('backlog')}"
+                    ),
+                    evidence={"event": event.data, "call_id": event.call_id},
+                )
+            )
         elif event.type == "file_open":
             findings.extend(_evaluate_file_event(event, policy))
         elif event.type == "file_delete":
@@ -86,7 +118,24 @@ def evaluate_events(events: Iterable[RuntimeEvent], policy: RuntimePolicy) -> li
                         evidence={"event": event.data, "call_id": event.call_id},
                     )
                 )
-        elif event.type == "chmod":
+        elif event.type in {"file_mkdir", "file_rename", "file_symlink", "file_link"}:
+            path = str(event.data.get("path", ""))
+            if path and not _is_allowed_write(path, policy.fs_write_allow):
+                category = {
+                    "file_mkdir": "runtime.fs_mkdir",
+                    "file_rename": "runtime.fs_rename",
+                    "file_symlink": "runtime.fs_symlink",
+                    "file_link": "runtime.fs_link",
+                }[event.type]
+                findings.append(
+                    FindingDraft(
+                        category=category,
+                        severity="high",
+                        detail=f"filesystem mutation outside allowed paths: {path}",
+                        evidence={"event": event.data, "call_id": event.call_id},
+                    )
+                )
+        elif event.type in {"chmod", "file_chmod"}:
             path = str(event.data.get("path", ""))
             mode = str(event.data.get("mode", ""))
             if path and not _is_allowed_write(path, policy.fs_write_allow):
@@ -156,3 +205,25 @@ def _is_allowed_write(path: str, allowed_roots: Iterable[str]) -> bool:
             continue
     return False
 
+
+def _is_allowed_network_destination(dst: str, allowed: Iterable[str]) -> bool:
+    host = _destination_host(dst)
+    for entry in allowed:
+        if fnmatch.fnmatch(dst, entry):
+            return True
+        if host and fnmatch.fnmatch(host, entry):
+            return True
+    return False
+
+
+def _destination_host(dst: str) -> str:
+    if dst.startswith("["):
+        end = dst.find("]")
+        if end != -1:
+            return dst[1:end]
+    if ":" not in dst:
+        return dst
+    host, _, port = dst.rpartition(":")
+    if host and port.isdigit():
+        return host
+    return dst
